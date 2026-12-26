@@ -1,0 +1,1 @@
+{"name": "Sudoku", "short_name": "Sudoku", "start_url": "./", "display": "standalone", "background_color": "#e9eef2", "theme_color": "#14263d", "icons": [{"src": "icon.png", "sizes": "512x512", "type": "image/png"}]}

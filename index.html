@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self'; manifest-src 'self'; worker-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon.png">
+<title>Sudoku hors ligne</title>
+<style>
+:root{color-scheme:light;--bg:#e9eef2;--cell:#fff;--ink:#14263d;--user:#0b6fb8;--line:#8a9bae;--peer:#dde8f1;--same:#b9d6ee;--sel:#ffd966;--bad:#c22f3d}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#101a27;--cell:#192638;--ink:#e7eef6;--user:#6cc2ff;--line:#56697f;--peer:#22344a;--same:#2c4b68;--sel:#75601a;--bad:#ff7b86}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:"Avenir Next","Segoe UI",system-ui,sans-serif}
+main{max-width:460px;margin:auto;padding:16px 12px}
+header{display:flex;justify-content:space-between;align-items:baseline}
+h1{margin:0;font-size:1.5rem}
+#time{font-size:1.8rem;font-variant-numeric:tabular-nums}
+.row{display:flex;gap:6px;margin:10px 0}
+button{flex:1;min-height:42px;border:1px solid var(--line);border-radius:6px;background:var(--cell);color:var(--ink);font:inherit;cursor:pointer;padding:4px}
+button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+button:focus-visible{outline:3px solid var(--user);outline-offset:1px}
+#grid{display:grid;grid-template-columns:repeat(9,1fr);border:3px solid var(--ink);aspect-ratio:1;grid-template-rows:repeat(9,1fr)}
+#grid button{min-height:0;min-width:0;padding:0;border:0;border-right:1px solid var(--line);border-bottom:1px solid var(--line);border-radius:0;font-size:clamp(1.1rem,6vw,1.7rem);color:var(--user);overflow:hidden}
+#grid button.given{color:var(--ink);font-weight:700}
+#grid button:nth-child(3n):not(:nth-child(9n)){border-right:3px solid var(--ink)}
+#grid button:nth-child(n+19):nth-child(-n+27),#grid button:nth-child(n+46):nth-child(-n+54){border-bottom:3px solid var(--ink)}
+#grid button.peer{background:var(--peer)}
+#grid button.same{background:var(--same)}
+#grid button.sel{background:var(--sel)}
+#grid button.bad{color:var(--bad);text-decoration:underline}
+#grid.paused button{color:transparent!important;background:var(--cell)}
+.notes{display:grid;grid-template-columns:repeat(3,1fr);font-size:clamp(.5rem,2.4vw,.7rem);line-height:1.15;color:var(--ink)}
+#grid.paused .notes{visibility:hidden}
+#pad button{font-size:1.3rem}
+#msg{min-height:1.4em;text-align:center;margin:8px 0}
+</style>
+</head>
+<body>
+<main>
+<header><h1>Sudoku</h1><div id="time" role="timer">00:00</div></header>
+<div class="row" id="levels"></div>
+<div id="grid" aria-label="Grille de sudoku"></div>
+<p id="msg" aria-live="polite"></p>
+<div class="row" id="pad"></div>
+<div class="row">
+<button id="undo">Annuler</button><button id="erase">Effacer</button>
+<button id="note" aria-pressed="false">Notes</button><button id="pause" aria-pressed="false">Pause</button>
+</div>
+</main>
+<script>
+"use strict";
+const LEVELS={facile:["Facile",40],moyen:["Moyen",33],difficile:["Difficile",28],expert:["Expert",24]};
+const KEY="sudoku-v1",BEST="sudoku-best-v1";
+const $=id=>document.getElementById(id);
+let G,sel=0,noteMode=false,paused=false,history=[],armed=null,best={};
+
+const shuffle=a=>{for(let i=a.length-1;i>0;i--){const r=new Uint32Array(1);crypto.getRandomValues(r);const j=r[0]%(i+1);[a[i],a[j]]=[a[j],a[i]]}return a};
+const peers=[...Array(81)].map((_,i)=>[...Array(81).keys()].filter(j=>j!==i&&(j%9===i%9||(j/9|0)===(i/9|0)||((j/27|0)===(i/27|0)&&((j%9)/3|0)===((i%9)/3|0)))));
+// Résolution par retour arrière : compte les solutions jusqu'à "limit"
+function solve(g,limit,random){
+  let cell=-1,opts=null;
+  for(let i=0;i<81;i++){
+    if(g[i])continue;
+    const used=new Set(peers[i].map(j=>g[j]));
+    const o=[1,2,3,4,5,6,7,8,9].filter(v=>!used.has(v));
+    if(!opts||o.length<opts.length){cell=i;opts=o;if(o.length<2)break}
+  }
+  if(cell<0)return 1;
+  let n=0;
+  for(const v of random?shuffle(opts):opts){
+    g[cell]=v;n+=solve(g,limit-n,random);
+    if(n>=limit){if(!random)g[cell]=0;return n}
+    g[cell]=0;
+  }
+  return n;
+}
+function generate(level){
+  const sol=Array(81).fill(0);solve(sol,1,true);
+  const puzzle=sol.slice();let clues=81;
+  for(const i of shuffle([...Array(81).keys()])){
+    if(clues<=LEVELS[level][1])break;
+    const v=puzzle[i];puzzle[i]=0;
+    if(solve(puzzle.slice(),2,false)!==1)puzzle[i]=v;else clues--;
+  }
+  return{level,sol,puzzle,vals:puzzle.slice(),notes:Array(81).fill(0),time:0,done:false};
+}
+
+// Stockage local, avec vérification des données relues
+const read=k=>{try{return JSON.parse(localStorage.getItem(k))}catch{return null}};
+const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(G));localStorage.setItem(BEST,JSON.stringify(best))}catch{}};
+const nums=(a,max)=>Array.isArray(a)&&a.length===81&&a.every(v=>Number.isInteger(v)&&v>=0&&v<=max);
+const valid=s=>s&&Object.hasOwn(LEVELS,s.level)&&nums(s.sol,9)&&nums(s.puzzle,9)&&nums(s.vals,9)&&nums(s.notes,511)&&Number.isInteger(s.time)&&s.time>=0&&typeof s.done==="boolean";
+
+const fmt=s=>String(s/60|0).padStart(2,"0")+":"+String(s%60).padStart(2,"0");
+function status(){
+  const b=best[G.level];
+  return LEVELS[G.level][0]+(b!==undefined?", record "+fmt(b):", pas encore de record");
+}
+function render(){
+  const cur=G.vals[sel];
+  [...$("grid").children].forEach((c,i)=>{
+    const v=G.vals[i];
+    c.className=[G.puzzle[i]?"given":"",i===sel?"sel":cur&&v===cur?"same":peers[sel].includes(i)?"peer":"",v&&v!==G.sol[i]?"bad":""].join(" ");
+    c.textContent=v||"";
+    if(!v&&G.notes[i]){
+      const n=document.createElement("span");n.className="notes";
+      for(let d=1;d<=9;d++){const s=document.createElement("span");s.textContent=G.notes[i]>>(d-1)&1?d:"\u00a0";n.append(s)}
+      c.append(n);
+    }
+    c.setAttribute("aria-label",`Ligne ${(i/9|0)+1}, colonne ${i%9+1}, ${paused?"masquée":v||"vide"}`);
+  });
+  $("grid").classList.toggle("paused",paused);
+  $("time").textContent=fmt(G.time);
+  $("note").setAttribute("aria-pressed",noteMode);
+  $("pause").setAttribute("aria-pressed",paused);
+  $("pause").textContent=paused?"Reprendre":"Pause";
+  $("msg").textContent=G.done?"Bravo ! Résolu en "+fmt(G.time)+".":paused?"Partie en pause":status();
+  [...$("levels").children].forEach(b=>{
+    b.setAttribute("aria-pressed",b.dataset.l===G.level);
+    b.textContent=armed===b.dataset.l?"Confirmer ?":LEVELS[b.dataset.l][0];
+  });
+}
+function play(v){
+  if(paused||G.done||G.puzzle[sel])return;
+  history.push([G.vals.slice(),G.notes.slice()]);
+  if(noteMode&&v){if(!G.vals[sel])G.notes[sel]^=1<<(v-1)}
+  else{
+    G.vals[sel]=v;G.notes[sel]=0;
+    if(v&&v===G.sol[sel])for(const j of peers[sel])G.notes[j]&=~(1<<(v-1));
+  }
+  if(G.vals.every((x,i)=>x===G.sol[i])){
+    G.done=true;
+    if(best[G.level]===undefined||G.time<best[G.level])best[G.level]=G.time;
+  }
+  save();render();
+}
+function newGame(l){
+  $("msg").textContent="Préparation de la grille…";
+  setTimeout(()=>{G=generate(l);sel=G.puzzle.indexOf(0);paused=false;history=[];save();render()},20);
+}
+const button=(parent,text,fn)=>{const b=document.createElement("button");b.type="button";b.textContent=text;b.onclick=fn;$(parent).append(b);return b};
+
+for(const l in LEVELS){
+  button("levels",LEVELS[l][0],()=>{
+    const started=G&&!G.done&&G.vals.some((v,i)=>v!==G.puzzle[i]);
+    if(started&&armed!==l){armed=l;render();return}
+    armed=null;newGame(l);
+  }).dataset.l=l;
+}
+for(let i=0;i<81;i++)button("grid","",()=>{sel=i;armed=null;render()});
+for(let d=1;d<=9;d++)button("pad",d,()=>play(d));
+$("erase").onclick=()=>play(0);
+$("undo").onclick=()=>{if(paused||G.done||!history.length)return;[G.vals,G.notes]=history.pop();save();render()};
+$("note").onclick=()=>{noteMode=!noteMode;render()};
+$("pause").onclick=()=>{if(!G.done){paused=!paused;save();render()}};
+document.addEventListener("keydown",e=>{
+  if(!G||e.ctrlKey||e.metaKey||e.altKey)return;
+  const move={ArrowLeft:-1,ArrowRight:1,ArrowUp:-9,ArrowDown:9}[e.key];
+  if(move){e.preventDefault();sel=(sel+move+81)%81;render();$("grid").children[sel].focus()}
+  else if(/^[1-9]$/.test(e.key))play(+e.key);
+  else if(e.key==="Backspace"||e.key==="Delete"||e.key==="0")play(0);
+  else if(e.key==="n")$("note").click();
+  else if(e.key==="p")$("pause").click();
+});
+document.addEventListener("visibilitychange",()=>{if(document.hidden&&G&&!G.done){paused=true;save();render()}});
+setInterval(()=>{if(G&&!paused&&!G.done&&!document.hidden){G.time++;$("time").textContent=fmt(G.time);save()}},1000);
+
+const stored=read(BEST);
+for(const l in LEVELS)if(Number.isInteger(stored?.[l])&&stored[l]>=0)best[l]=stored[l];
+const old=read(KEY);
+if(valid(old)){G=old;sel=Math.max(0,G.puzzle.indexOf(0));render()}else newGame("facile");
+if("serviceWorker" in navigator)navigator.serviceWorker.register("sw.js").catch(()=>{});
+</script>
+</body>
+</html>
